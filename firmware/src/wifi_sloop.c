@@ -264,7 +264,7 @@ UI_SMALL static int sw_patput(const char *query)
 {
     char hx[WP_PUT_MAX * 2u * WP_STEP_B + 2u];    /* (a longer hex is cut to an odd length: refused) */
     uint8_t b[WP_PUT_MAX * WP_STEP_B];
-    int32_t t = -1, o = -1, c = -1, fin = 0, len = 0, bpm = 0;
+    int32_t t = -1, o = -1, c = -1, fin = 0, len = 0, bpm = 0, patch = 0;
     uint32_t nb, k, drum, used = 0;
     track_t *tr;
     if (!sw_qint(query, "t", &t) || t < 0 || t >= NTRK || !sw_qint(query, "o", &o) || o < 0 || o > NSTEP ||
@@ -274,6 +274,21 @@ UI_SMALL static int sw_patput(const char *query)
     if (nb == WP_BAD || nb != (uint32_t)c * WP_STEP_B || (uint32_t)(o + c) > NSTEP)
         return 0;
     drum = (uint32_t)t == TRK_DRUM;
+    if (sw_qint(query, "patch", &patch) && patch) {
+        for (k = 0; k < (uint32_t)c; k++)
+            wp_step_clean(b + k * WP_STEP_B, (int)drum);
+        tr = &trk[t];
+        fm1_irq_off();
+        undo_mark(tr, (undo_sess += 4u) | 3u);
+        memcpy((uint8_t *)&tr->step[0] + (uint32_t)o * WP_STEP_B, b, (uint32_t)c * WP_STEP_B);
+        for (k = 0; k < trk_len(tr) && k < NSTEP; k++)
+            used |= (uint32_t)wp_step_used((const uint8_t *)&tr->step[0] + k * WP_STEP_B, (int)drum);
+        tr->seq_active = used ? 1u : 0u;
+        fm1_irq_on();
+        sync_reload = 1;
+        ui.force = 1;
+        return 1;
+    }
     if (o == 0) {                                 /* a new file: an empty pattern to fill */
         for (k = 0; k < NSTEP; k++)
             wp_step_empty(sw_pat + k * WP_STEP_B, (int)drum);
