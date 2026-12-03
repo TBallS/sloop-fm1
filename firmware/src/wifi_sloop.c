@@ -169,20 +169,19 @@ UI_SMALL static uint32_t sw_meter_7b(int32_t pk)
 UI_SMALL static uint32_t sw_build_state(char *buf, uint32_t max, uint32_t seq_lane)
 {
     char *p = buf, *end = buf + max - 1u;
-    uint32_t i, smask = 0, slen;
+    uint32_t i, slen;
+    uint8_t smask[8];
     const track_t *sel = &trk[song.sel % NTRK];
 
     seq_lane &= 15u;
+    memset(smask, 0, sizeof(smask));
     slen = trk_len(sel);
-    if (slen > 16u) slen = 16u;
+    if (slen > NSTEP) slen = NSTEP;
     for (i = 0; i < slen; i++) {
-        if (is_drum(sel)) {
-            if (dstep_has(&sel->dstep[i], seq_lane))
-                smask |= 1u << i;
-        } else {
-            if (sel->step[i].n > 0u && sel->step[i].time == ST_NOTE)
-                smask |= 1u << i;
-        }
+        int on = is_drum(sel) ? dstep_has(&sel->dstep[i], seq_lane)
+                              : (sel->step[i].n > 0u && sel->step[i].time == ST_NOTE);
+        if (on)
+            smask[i >> 3] |= (uint8_t)(1u << (i & 7u));
     }
 
     p = sw_js(p, end, "{\"playing\":"); p = sw_ji(p, end, song.playing ? 1 : 0);
@@ -197,8 +196,8 @@ UI_SMALL static uint32_t sw_build_state(char *buf, uint32_t max, uint32_t seq_la
     p = sw_js(p, end, ",\"gfilt\":");   p = sw_ji(p, end, song.g[G_FILT]);
     p = sw_js(p, end, ",\"gduck\":");   p = sw_ji(p, end, song.g[G_DUCK]);
     p = sw_js(p, end, ",\"gdust\":");   p = sw_ji(p, end, song.g[G_DUST]);
-    p = sw_js(p, end, ",\"steps\":");   p = sw_ji(p, end, (int32_t)smask);
-    p = sw_js(p, end, ",\"lane\":");    p = sw_ji(p, end, (int32_t)seq_lane);
+    p = sw_js(p, end, ",\"s64\":\"");   p = wp_hex_enc(p, end - 2, smask, sizeof(smask));
+    p = sw_js(p, end, "\",\"lane\":");  p = sw_ji(p, end, (int32_t)seq_lane);
     p = sw_js(p, end, ",\"t\":[");
 
     for (i = 0; i < NTRK; i++) {
@@ -416,7 +415,6 @@ UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
             } else if (str_eq(id, "eng") && t < NPART) {
                 uint32_t ne = (uint32_t)((tr->eng_req + NENGINES + (v >= 0 ? 1 : -1)) % NENGINES);
                 set_engine_of(tr, ne);
-                apply_preset_to(tr, 0u);
                 sync_reload = 1;
             } else if (str_eq(id, "pre")) {
                 if (t == TRK_DRUM) {
@@ -428,9 +426,14 @@ UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
                     const engine_t *e = ENGINES[tr->eng_req % NENGINES];
                     if (e->npresets) {
                         uint32_t np = (uint32_t)((tr->preset + e->npresets + (v >= 0 ? 1 : -1)) % e->npresets);
+                        fm1_irq_off();
                         apply_preset_to(tr, np);
+                        fm1_irq_on();
                     }
                 }
+                sync_reload = 1;
+            } else if (str_eq(id, "len")) {
+                tr->p[P_SLEN] = (int16_t)clamp(v, 1, NSTEP);
                 sync_reload = 1;
             }
             ui.force = 1;
@@ -466,7 +469,7 @@ UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
             thr_ed = (uint8_t)(v & 3u);
     } else if (str_eq(path, "/api/step")) {
         if (sw_qint(query, "t", &t) && t >= 0 && t < NTRK &&
-            sw_qint(query, "s", &s) && s >= 0 && s < 16) {
+            sw_qint(query, "s", &s) && s >= 0 && s < NSTEP) {
             track_t *tr = &trk[t];
             fm1_irq_off();
             if (t == TRK_DRUM) {
@@ -507,7 +510,9 @@ UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
             else if (str_eq(op, "trup") && t < NPART) pattern_transpose(tr, 1);
             else if (str_eq(op, "clr")) {
                 fm1_irq_off();
+                undo_mark(tr, (undo_sess += 4u) | 3u);
                 track_defaults_steps(tr);
+                tr->seq_active = 0;
                 fm1_irq_on();
             }
             sync_reload = 1;
