@@ -231,6 +231,9 @@ UI_SMALL static void fm1_main(void)
     cpu1_boot();                                        /* the second core: at power-on, before the audio and the
                                                          * timers (X0X: started later it never reaches its entry);
                                                          * if it does not answer, SLOOP runs on one core (cpu1.c) */
+#if FELUCCA_WIFI
+    sloop_wifi_init();                                  /* 2.4 GHz RF cal + Open Wi-Fi AP before audio starts */
+#endif
     audio_init();
 #if FELUCCA_CDC
     usb_cdc_on = usb_serial;                            /* menu USB SERIAL (persist_boot read it): before USB starts */
@@ -301,6 +304,9 @@ UI_SMALL static void fm1_main(void)
                     shown = left;
                 }
             } else if (fm1_ms - t0 > 5000u) {
+#if FELUCCA_WIFI
+                sloop_wifi_stop();
+#endif
                 fm1_audio_stop();
 #if FELUCCA_ARRANGER
                 persist_flush_now();                    /* (live sections, song, project: RAM-only so far) */
@@ -318,6 +324,9 @@ UI_SMALL static void fm1_main(void)
         ota_service();                                  /* M-UPGRADE handshake */
         if (usb.ota_req) {                              /* M-UPGRADE upgrade command */
             usb.ota_req = 0;
+#if FELUCCA_WIFI
+            sloop_wifi_stop();
+#endif
             panic_req = (1u << NTRK) - 1u;               /* every track (bit per track) */
 #if FELUCCA_ARRANGER
             persist_flush_now();                        /* an update ends in a reset: RAM-only work first */
@@ -329,6 +338,9 @@ UI_SMALL static void fm1_main(void)
         }
 #endif
         if (usb.uboot_req) {                            /* SysEx F0 22 24 35 7D F7 from the host */
+#if FELUCCA_WIFI
+            sloop_wifi_stop();
+#endif
             fm1_audio_stop();
 #if FELUCCA_ARRANGER
             persist_flush_now();                    /* (live sections, song, project: RAM-only so far) */
@@ -343,6 +355,9 @@ UI_SMALL static void fm1_main(void)
         }
 #if FELUCCA_CDC
         cdc_task();
+#endif
+#if FELUCCA_WIFI
+        sloop_wifi_poll();
 #endif
         felucca_dbg.ui_frames++;
         felucca_dbg.page = ui.page;
@@ -362,6 +377,9 @@ UI_SMALL static void fm1_main(void)
             ui_input();
 #if FELUCCA_OTA
             ed_service();                       /* editor replies without waiting for the next frame */
+#endif
+#if FELUCCA_WIFI
+            sloop_wifi_poll();                  /* low-latency Wi-Fi AP & HTTP handling */
 #endif
         }
     }

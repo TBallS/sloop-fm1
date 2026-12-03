@@ -67,6 +67,14 @@
 #include "ui_draw.c"
 #include "ui_vis.c"           /* the full-screen visualiser (HOME on HOME, 2.4) */
 #include "ui_layers.c"       /* hold a function button: what the keys and knobs do (TE style) */
+#ifndef FELUCCA_WIFI
+#define FELUCCA_WIFI 1           /* Open Wi-Fi AP (SLOOP-FM1 @ 192.168.4.1) + embedded web controller */
+#endif
+#if FELUCCA_WIFI
+UI_SMALL static int sloop_wifi_on(void);
+UI_SMALL static uint32_t sloop_wifi_clients(void);
+UI_SMALL static void sloop_wifi_set(int on);
+#endif
 #include "ui_menu.c"
 #include "ui_input.c"
 #ifndef FELUCCA_FLASH
@@ -197,6 +205,9 @@ static void ota_commit(const uint8_t *parm)
 #endif
 #if FELUCCA_OTA
 #include "recovery.c"        /* early, polled USB updater; no synth or settings */
+#endif
+#if FELUCCA_WIFI
+#include "wifi_sloop.c"      /* Open Wi-Fi AP (SLOOP-FM1 @ 192.168.4.1) + web controller */
 #endif
 #include "splash.c"          /* SLOOP boot logo (build/gen/sloop_logo.h) */
 #include "main.c"

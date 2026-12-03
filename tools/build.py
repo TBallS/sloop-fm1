@@ -180,7 +180,7 @@ def build_loader():
 def build_app():
     flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
     for flag in ("FELUCCA_FLASH", "FELUCCA_OTA", "FELUCCA_OTA_DRYRUN", "FELUCCA_CDC", "FELUCCA_UART",
-                 "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_CPU1", "FELUCCA_LOGO_TEXT"):
+                 "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_CPU1", "FELUCCA_LOGO_TEXT", "FELUCCA_WIFI"):
         v = os.environ.get(flag)    # unset: the default in firmware/src/felucca.c
         if v in ("0", "1"):
             flags.append(f"-D{flag}={v}")
@@ -264,6 +264,14 @@ def check(img, syms, dis, rt):
         errors.append("RAM region overflow")
     if 0x54000 - pool < 8192:                     # keep >= 8 KiB of the pool spare
         errors.append(f"pool headroom {0x54000 - pool} B < 8192 B")
+    for wbuf in ("wifi_txb", "wifi_rxb"):
+        mm = re.search(r"^([0-9a-f]+)\s+.*\s([0-9a-f]+)\s+" + wbuf + r"$", syms, re.M)
+        if mm:
+            addr, sz = int(mm.group(1), 16), int(mm.group(2), 16)
+            if addr + sz > 0x01C20000:
+                errors.append(f"{wbuf} ({addr:#x}+{sz}) exceeds FM1_WIFI_DMA_TOP (0x01C20000)")
+            else:
+                notes.append(f"wifi DMA {wbuf}: {addr:#x}..{addr + sz:#x} (< 0x01C20000 OK)")
     return errors, notes
 
 
