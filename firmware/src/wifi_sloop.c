@@ -10,6 +10,7 @@
 #include "fm1_wifi_wlc.h"
 #include "wifi_net.c"
 #include "wifi_web.h"
+#include "wifi_pat.h"
 
 #define SLOOP_WIFI_SSID    "SLOOP-FM1"
 #define SLOOP_WIFI_CH      6u
@@ -25,6 +26,12 @@ static uint32_t wifi_rxb[(SLOOP_WIFI_RX_MAX + 8u) / 4u + 1u];
 static struct wn_net sloop_wn;
 static uint8_t sloop_wifi_radio_up;
 static uint8_t sloop_wifi_enabled = 1u;
+/* a MIDI file being loaded from the page: its steps gather here (/api/patput, a few at a time) and become the track's
+ * pattern only with the last request, at once: a dropped upload leaves the pattern as it was */
+_Static_assert(sizeof(step_t) == WP_STEP_B, "the page moves 10-byte steps");
+static uint8_t sw_pat[NSTEP * WP_STEP_B];
+static uint8_t sw_pat_t = 0xFFu;          /* the track being loaded, 0xFF none */
+static uint8_t sw_pat_next;               /* the step the next request must start at */
 
 /* ---- Monotonic 64-bit microsecond clock from TIMER4 (no 64-bit divide) ---- */
 static uint32_t sw_t_ref, sw_rem;
@@ -229,6 +236,84 @@ UI_SMALL static uint32_t sw_build_state(char *buf, uint32_t max, uint32_t seq_la
     return (uint32_t)(p - buf);
 }
 
+/* ---- MIDI file save / load: a track's raw steps to and from the page (wifi_pat.h) ---- */
+/* /api/patget?t=T&o=O: the track's length, step division, tempo and up to WP_GET_MAX steps from O as hex */
+UI_SMALL static uint32_t sw_patget(char *buf, uint32_t max, uint32_t t, uint32_t o)
+{
+    char *p = buf, *end = buf + max - 1u;
+    const track_t *tr = &trk[t];
+    uint32_t len = trk_len(tr), n;
+    if (len > NSTEP) len = NSTEP;
+    n = o < len ? len - o : 0u;
+    if (n > WP_GET_MAX) n = WP_GET_MAX;
+    p = sw_js(p, end, "{\"t\":");     p = sw_ji(p, end, (int32_t)t);
+    p = sw_js(p, end, ",\"drum\":");  p = sw_ji(p, end, is_drum(tr) ? 1 : 0);
+    p = sw_js(p, end, ",\"len\":");   p = sw_ji(p, end, (int32_t)len);
+    p = sw_js(p, end, ",\"div\":");   p = sw_ji(p, end, (int32_t)((uint32_t)tr->p[P_SDIV] % NDIV_STEP));
+    p = sw_js(p, end, ",\"bpm\":");   p = sw_ji(p, end, song.g[G_BPM]);
+    p = sw_js(p, end, ",\"o\":");     p = sw_ji(p, end, (int32_t)o);
+    p = sw_js(p, end, ",\"h\":\"");
+    p = wp_hex_enc(p, end - 2, (const uint8_t *)&tr->step[0] + o * WP_STEP_B, n * WP_STEP_B);
+    p = sw_js(p, end, "\"}");
+    *p = 0;
+    return (uint32_t)(p - buf);
+}
+
+/* /api/patput?t=T&o=O&c=C&h=HEX[&end=1&n=LEN[&bpm=B]]: C steps from O into the staging copy (O = 0 starts a new one,
+ * the steps come in order); end=1: the staging copy becomes track T's pattern (one undo), LEN its length. 1 = taken */
+UI_SMALL static int sw_patput(const char *query)
+{
+    char hx[WP_PUT_MAX * 2u * WP_STEP_B + 2u];    /* (a longer hex is cut to an odd length: refused) */
+    uint8_t b[WP_PUT_MAX * WP_STEP_B];
+    int32_t t = -1, o = -1, c = -1, fin = 0, len = 0, bpm = 0;
+    uint32_t nb, k, drum, used = 0;
+    track_t *tr;
+    if (!sw_qint(query, "t", &t) || t < 0 || t >= NTRK || !sw_qint(query, "o", &o) || o < 0 || o > NSTEP ||
+        !sw_qint(query, "c", &c) || c < 0 || c > (int32_t)WP_PUT_MAX || !sw_qstr(query, "h", hx, sizeof hx))
+        return 0;
+    nb = wp_hex_dec(hx, b, sizeof b);
+    if (nb == WP_BAD || nb != (uint32_t)c * WP_STEP_B || (uint32_t)(o + c) > NSTEP)
+        return 0;
+    drum = (uint32_t)t == TRK_DRUM;
+    if (o == 0) {                                 /* a new file: an empty pattern to fill */
+        for (k = 0; k < NSTEP; k++)
+            wp_step_empty(sw_pat + k * WP_STEP_B, (int)drum);
+        sw_pat_t = (uint8_t)t;
+        sw_pat_next = 0;
+    }
+    if (sw_pat_t != (uint8_t)t || (uint32_t)o > sw_pat_next)
+        return 0;                                 /* (not the file being loaded, or a request missed) */
+    for (k = 0; k < (uint32_t)c; k++) {
+        wp_step_clean(b + k * WP_STEP_B, (int)drum);
+        memcpy(sw_pat + ((uint32_t)o + k) * WP_STEP_B, b + k * WP_STEP_B, WP_STEP_B);
+    }
+    if ((uint32_t)(o + c) > sw_pat_next)
+        sw_pat_next = (uint8_t)(o + c);
+    if (!sw_qint(query, "end", &fin) || !fin)
+        return 1;
+    if (!sw_qint(query, "n", &len) || len < 1 || len > NSTEP || (uint32_t)len > sw_pat_next)
+        return 0;
+    for (k = 0; k < (uint32_t)len; k++)
+        used |= (uint32_t)wp_step_used(sw_pat + k * WP_STEP_B, (int)drum);
+    tr = &trk[t];
+    fm1_irq_off();
+    undo_mark(tr, (undo_sess += 4u) | 3u);        /* (UNDO brings the old pattern back) */
+    track_defaults_steps(tr);
+    memcpy(tr->step, sw_pat, sizeof tr->step);
+    memset(tr->micro, 0, sizeof tr->micro);       /* (on the grid) */
+    tr->p[P_SLEN] = (int16_t)len;
+    if (used)
+        tr->seq_active = 1;
+    fm1_irq_on();
+    if (sw_qint(query, "bpm", &bpm) && bpm >= 30 && bpm <= 300)
+        song.g[G_BPM] = (int16_t)bpm;
+    sw_pat_t = 0xFFu;
+    sync_reload = 1;
+    ui.force = 1;
+    ui_message("MIDI FILE LOADED");
+    return 1;
+}
+
 /* ---- HTTP Route Handler (executes safely in SLOOP's main loop) ---- */
 UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
                                 char *api_buf, uint32_t api_max, struct wn_http_resp *resp)
@@ -428,6 +513,28 @@ UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
             sync_reload = 1;
             ui.force = 1;
         }
+    } else if (str_eq(path, "/api/patget")) {
+        int32_t o = 0;
+        if (!sw_qint(query, "t", &t) || t < 0 || t >= NTRK)
+            t = song.sel % NTRK;
+        if (!sw_qint(query, "o", &o) || o < 0 || o > NSTEP)
+            o = 0;
+        resp->status = 200u;
+        resp->content_type = "application/json";
+        resp->body = api_buf;
+        resp->body_len = sw_patget(api_buf, api_max, (uint32_t)t, (uint32_t)o);
+        return;
+    } else if (str_eq(path, "/api/patput")) {
+        resp->status = 200u;
+        resp->content_type = "application/json";
+        if (sw_patput(query)) {
+            resp->body = "{\"ok\":1}";
+            resp->body_len = 8u;
+        } else {
+            resp->body = "{\"ok\":0}";
+            resp->body_len = 8u;
+        }
+        return;
     } else {
         resp->status = 404u;
         resp->content_type = "text/plain";

@@ -6,13 +6,16 @@
  * - Local / Captive-portal DNS A + AAAA queries
  * - ICMP Echo Request / Reply
  * - Mini-TCP 3-way handshake, MSS option, multi-segment HTTP/1.0 streaming,
- *   packet loss + retransmission, split HTTP headers, concurrent sockets, and checksum validation. */
+ *   packet loss + retransmission, split HTTP headers, concurrent sockets, and checksum validation.
+ * - firmware/src/wifi_pat.h: the hex step codec of the MIDI file save / load (/api/patget, /api/patput), and a
+ *   full-size /api/patput request line (8 steps of hex) reaching the handler whole behind long browser headers. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "../firmware/src/wifi_net.c"
+#include "../firmware/src/wifi_pat.h"
 
 static const uint8_t AP_MAC[6]  = {0x02, 0x53, 0x4C, 0x4F, 0x4F, 0x50};
 static const uint8_t STA_MAC[6] = {0xA0, 0xB1, 0xC2, 0xD3, 0xE4, 0xF5};
@@ -55,6 +58,12 @@ static void test_http(void *ctx, const char *path, const char *query,
         resp->body_len = (uint32_t)strlen(big_html);
     } else if (strcmp(path, "/api/state") == 0) {
         int n = snprintf(api_buf, api_max, "{\"ok\":1,\"q\":\"%s\"}", query);
+        resp->status = 200u;
+        resp->content_type = "application/json";
+        resp->body = api_buf;
+        resp->body_len = (uint32_t)n;
+    } else if (strcmp(path, "/api/patput") == 0) {
+        int n = snprintf(api_buf, api_max, "{\"qlen\":%u,\"q\":\"%s\"}", (unsigned)strlen(query), query);
         resp->status = 200u;
         resp->content_type = "application/json";
         resp->body = api_buf;
@@ -116,6 +125,65 @@ static void check_ip_tcp_frame(const struct cap_frame *cf)
     assert(tot == cf->len - 32u);
     assert(ip[9] == 6u);
     assert(wn_tcp_csum(wn_r32be(ip + 12), wn_r32be(ip + 16), ip + 20, tot - 20u) == 0u);
+}
+
+
+static void test_pat_codec(void)
+{
+    uint8_t b[WP_PUT_MAX * WP_STEP_B], st[WP_STEP_B];
+    char hx[WP_PUT_MAX * 2u * WP_STEP_B + 1u], *e;
+    uint32_t i;
+    for (i = 0; i < sizeof b; i++)
+        b[i] = (uint8_t)(i * 37u + 5u);
+    e = wp_hex_enc(hx, hx + sizeof hx - 1u, b, sizeof b);
+    *e = 0;
+    assert(strlen(hx) == 2u * sizeof b);
+    {
+        uint8_t back[sizeof b];
+        assert(wp_hex_dec(hx, back, sizeof back) == sizeof b);
+        assert(memcmp(back, b, sizeof b) == 0);
+        assert(wp_hex_dec("0A1b", back, sizeof back) == 2u && back[0] == 0x0Au && back[1] == 0x1Bu);
+        assert(wp_hex_dec("", back, sizeof back) == 0u);
+        assert(wp_hex_dec("abc", back, sizeof back) == WP_BAD);          /* odd */
+        assert(wp_hex_dec("0g", back, sizeof back) == WP_BAD);           /* not hex */
+        assert(wp_hex_dec("0011", back, 1u) == WP_BAD);                  /* too long */
+    }
+    /* the hex encoder never writes past end */
+    {
+        char small[7];
+        memset(small, 'Z', sizeof small);
+        e = wp_hex_enc(small, small + 5, b, 10u);
+        assert(e == small + 4 && small[4] == 'Z' && small[5] == 'Z');
+    }
+    /* empty steps: synth REST, drums no lane */
+    wp_step_empty(st, 0);
+    assert(st[WP_S_TIME] == WP_T_REST && st[WP_S_N] == 0u && !wp_step_used(st, 0));
+    wp_step_empty(st, 1);
+    for (i = 0; i < WP_STEP_B; i++) assert(st[i] == 0u);
+    assert(!wp_step_used(st, 1));
+    /* a hostile synth step is made safe */
+    {
+        uint8_t h[WP_STEP_B] = {0xFF, 0x80, 200, 60, 9, 7, 0xFF, 0xFF, 0xAA, 0x55};
+        wp_step_clean(h, 0);
+        assert(h[0] == 0x7Fu && h[1] == 0u && h[2] == 72u && h[3] == 60u);
+        assert(h[WP_S_N] == 4u && h[WP_S_TIME] == WP_T_REST && h[WP_S_FLAGS] == WP_F_KEEP && h[WP_S_VEL] == 0x7Fu);
+        assert(h[8] == 0xAAu && h[9] == 0x55u);                          /* levels, ratchets: any value is valid */
+    }
+    {
+        uint8_t h[WP_STEP_B] = {60, 64, 67, 0, 3, 0, 1, 100, 0, 0};          /* a C major chord, accent */
+        wp_step_clean(h, 0);
+        assert(h[WP_S_N] == 3u && h[WP_S_TIME] == WP_T_NOTE && h[WP_S_FLAGS] == 1u && wp_step_used(h, 0));
+        h[WP_S_N] = 0;                                                    /* a NOTE with no note: a REST */
+        wp_step_clean(h, 0);
+        assert(h[WP_S_TIME] == WP_T_REST && !wp_step_used(h, 0));
+    }
+    {
+        uint8_t d[WP_STEP_B] = {0x11, 0x80, 1, 2, 3, 4, 5, 6, 7, 8};      /* drums: kept as they are */
+        uint8_t c[WP_STEP_B];
+        memcpy(c, d, sizeof c);
+        wp_step_clean(d, 1);
+        assert(memcmp(c, d, sizeof c) == 0 && wp_step_used(d, 1));
+    }
 }
 
 int main(void)
@@ -336,12 +404,48 @@ int main(void)
     received[alen] = 0;
     assert(strstr(received, "{\"ok\":1,\"q\":\"l=2\"}") != 0);
 
+    /* 7b. A full /api/patput request (8 steps = 160 hex chars + its fields) behind long browser headers: the
+     *     query reaches the handler whole (WN_QUERY_MAX), the headers past WN_TCP_REQ_MAX are skipped */
+    {
+        static char preq[1400], want[300];
+        char hx8[161];
+        uint8_t st8[80];
+        uint32_t k, plen;
+        test_pat_codec();
+        for (k = 0; k < sizeof st8; k++) st8[k] = (uint8_t)(255u - k);
+        *wp_hex_enc(hx8, hx8 + 160, st8, sizeof st8) = 0;
+        snprintf(want, sizeof want, "t=2&o=56&c=8&h=%s&end=1&n=64&bpm=128", hx8);
+        snprintf(preq, sizeof preq, "GET /api/patput?%s HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+                 "User-Agent: Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "
+                 "Chrome/131.0.0.0 Mobile Safari/537.36\r\nAccept: */*\r\nAccept-Language: en-GB,en;q=0.9\r\n"
+                 "Referer: http://192.168.4.1/\r\nAccept-Encoding: gzip, deflate\r\n\r\n", want);
+        assert(strlen(want) < WN_QUERY_MAX && strlen(want) > 190u);
+        plen = (uint32_t)strlen(preq);
+        assert(plen > WN_TCP_REQ_MAX);
+        cap_reset();
+        cseq = 9000u;
+        flen = build_sta_tcp(fr, 40003u, 80u, cseq, 0u, 0x02u, 0, 0);
+        wn_rx_frame(&w, fr, flen, 830u, 830000u);
+        sseq = wn_r32be(cap[0].data + 52 + 4) + 1u;
+        cseq++;
+        cap_reset();
+        flen = build_sta_tcp(fr, 40003u, 80u, cseq, sseq, 0x18u, (const uint8_t *)preq, plen);
+        wn_rx_frame(&w, fr, flen, 840u, 840000u);
+        assert(cap_n == 1u);
+        check_ip_tcp_frame(&cap[0]);
+        alen = wn_r16be(cap[0].data + 34) - 40u;
+        memcpy(received, cap[0].data + 72, alen);
+        received[alen] = 0;
+        snprintf(preq, sizeof preq, "{\"qlen\":%u,\"q\":\"%s\"}", (unsigned)strlen(want), want);
+        assert(strstr(received, preq) != 0);
+    }
+
     /* 8. Stop AP: sends Deauth reason 3 and drops associated clients */
     cap_reset();
     wn_stop_all(&w);
     assert(cap_n == 1u && cap[0].data[0] == 0xC0u && cap[0].data[24] == 3u);
     assert(wn_client_count(&w) == 0u);
 
-    printf("wifi_net_test: ALL PASSED (Open AP, ARP, DHCP, DNS, TCP+RTX, HTTP 3400B streaming, API, Stop)\n");
+    printf("wifi_net_test: ALL PASSED (Open AP, ARP, DHCP, DNS, TCP+RTX, HTTP 3400B streaming, API, MIDI pattern codec + 200-char query, Stop)\n");
     return 0;
 }

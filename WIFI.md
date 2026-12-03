@@ -26,7 +26,9 @@ This fork adds a standalone **open Wi-Fi access point** and an **embedded web co
   - **Tracks 1–3:** 2-octave multitouch keyboard with Octave `-` / `+`.
   - **Track 4:** 4×4 drum pads for all 16 SLOOP drum sounds.
 - **Punch-In FX Deck:** 16 beat-synced Punch-In FX pads (momentary hold or Latch mode), Reverb Throw & Echo Throw, plus Master DJ Filter, Sidechain Duck, and Vinyl Dust.
-- **16-Step Sequencer:** Live playhead, tap steps to toggle synth notes or per-lane drum hits, shift left/right, transpose, and clear.
+- **16-Step Sequencer & MIDI Files:** Live playhead, tap steps to toggle synth notes or per-lane drum hits, shift left/right, transpose, and clear.
+  - **Save `.mid` (Download):** Export the selected track (`SAVE TRACK .MID`, up to 64 steps with chords, ties, and GM drums on Channel 10) or all 4 tracks together (`SAVE ALL .MID`, multi-track `.mid` at the current BPM).
+  - **Load `.mid` (Upload):** Pick any `.mid` file from your phone or laptop (`LOAD .MID`) to import it into the selected track (automatically quantizes synth chords/ties or maps GM drums to SLOOP's 16 drum lanes, optionally sets the song BPM with `USE FILE TEMPO`, and supports **UNDO**).
 
 ## How It Works (Clean-Room Stack)
 

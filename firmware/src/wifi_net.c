@@ -14,8 +14,9 @@
 #define WN_ARP_ENTRIES  8u
 #define WN_TCP_CONNS    4u
 #define WN_TCP_MSS      1024u
-#define WN_TCP_REQ_MAX  256u
+#define WN_TCP_REQ_MAX  320u   /* the request line + as many header bytes as fit (the rest is skipped) */
 #define WN_TCP_API_MAX  1280u
+#define WN_QUERY_MAX    256u   /* a query string (/api/patput carries 8 steps: 160 hex chars + its fields) */
 #define WN_TCP_HDR_MAX  192u
 #define WN_FRAME_MAX    1560u
 #define WN_BEACON_MS    102u
@@ -705,7 +706,7 @@ static void wn_tcp_retransmit(struct wn_net *w, struct wn_tcp *c, uint32_t now_m
 
 static void wn_http_dispatch(struct wn_net *w, struct wn_tcp *c, uint32_t now_ms)
 {
-    char path[96], query[160];
+    char path[96], query[WN_QUERY_MAX];
     uint32_t i = 0, pi = 0, qi = 0;
     struct wn_http_resp r;
     char *p, *end;
