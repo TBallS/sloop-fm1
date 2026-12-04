@@ -9,7 +9,7 @@
 #include "fm1_wifi.h"
 #include "fm1_wifi_wlc.h"
 #include "wifi_net.c"
-#include "wifi_web.h"
+#include "wifi_web_gz.h"
 #include "wifi_pat.h"
 
 #define SLOOP_WIFI_SSID    "SLOOP-FM1"
@@ -328,8 +328,88 @@ UI_SMALL static int sw_patput(const char *query)
     return 1;
 }
 
+/* /api/syx (POST body or ?d=HEX): relay a SLOOP editor SysEx (F0 7D 46 4C ... F7) or plain MIDI message.
+ * Note: consumes req_body BEFORE writing JSON into api_buf (both alias conn->api_buf in POST). */
+UI_SMALL static uint32_t sw_syx(const char *query, const char *req_body, uint32_t req_len,
+                                char *api_buf, uint32_t api_max)
+{
+    char qhex[WN_QUERY_MAX];
+    const char *src = req_len ? req_body : 0;
+    uint32_t nb = 0, i = 0;
+    char *p = api_buf, *end = api_buf + api_max - 1u;
+
+    if (!src && sw_qstr(query, "d", qhex, sizeof qhex))
+        src = qhex;
+    sw_pat_t = 0xFFu;                             /* reusing sw_pat[640] as temporary decode buffer */
+    if (src) {
+        while (src[i]) {
+            int hi, lo;
+            char ch = src[i++];
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
+                continue;
+            hi = wp_hexval(ch);
+            while (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')
+                i++;
+            lo = src[i] ? wp_hexval(src[i++]) : -1;
+            if (hi < 0 || lo < 0 || nb >= sizeof sw_pat) {
+                nb = 0;
+                break;
+            }
+            sw_pat[nb++] = (uint8_t)((hi << 4) | lo);
+        }
+    }
+
+#if FELUCCA_OTA
+    ed_wifi_sent = 0u;
+#endif
+    if (nb >= 2u && sw_pat[0] >= 0x80u && sw_pat[0] <= 0xEFu) {
+        /* Plain MIDI channel message (Note On/Off, CC, Program Change) -> USB MIDI input ring */
+        uint32_t cin = sw_pat[0] >> 4;
+        uint32_t pkt = cin | ((uint32_t)sw_pat[0] << 8) | ((uint32_t)(sw_pat[1] & 0x7Fu) << 16) |
+                       (nb >= 3u ? ((uint32_t)(sw_pat[2] & 0x7Fu) << 24) : 0u);
+        fm1_irq_off();
+        if (mi_w - mi_r < MQ) {
+            midi_in_q[mi_w % MQ] = pkt;
+            RING_PUBLISH();
+            mi_w++;
+        }
+        fm1_irq_on();
+    }
+#if FELUCCA_OTA
+    else if (nb >= 4u) {
+        const uint8_t *f = sw_pat;
+        uint32_t fn = nb;
+        if (f[0] == 0xF0u) { f++; fn--; }
+        if (fn > 0u && f[fn - 1u] == 0xF7u) fn--;
+        if (fn >= 4u && f[0] == ED_HDR0 && f[1] == ED_HDR1 && f[2] == ED_HDR2) {
+            if (f[3] == ED_WATCH) {
+                /* Reply synchronously without arming USB push polling (avoids 200 ms USB stalls when unplugged) */
+                ed_begin(ED_WATCH);
+                ed_b(fn >= 5u ? (f[4] & 3u) : 0u);
+                ed_out[ed_n++] = 0xF7u;
+                ed_wifi_sent = 1u;
+            } else {
+                ed_wifi_cap = 1u;
+                ed_handle(f, fn);
+                ed_wifi_cap = 0u;
+            }
+        }
+    }
+#endif
+
+    p = sw_js(p, end, "{\"d\":\"");
+#if FELUCCA_OTA
+    if (ed_wifi_sent)
+        p = wp_hex_enc(p, end - 2, ed_out, ed_n);
+#endif
+    p = sw_js(p, end, "\"}");
+    *p = 0;
+    return (uint32_t)(p - api_buf);
+}
+
 /* ---- HTTP Route Handler (executes safely in SLOOP's main loop) ---- */
 UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
+                                const char *req_body, uint32_t req_body_len,
                                 char *api_buf, uint32_t api_max, struct wn_http_resp *resp)
 {
     char op[24], id[16];
@@ -338,9 +418,10 @@ UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
 
     if (str_eq(path, "/") || str_eq(path, "/index.html")) {
         resp->status = 200u;
+        resp->gzip = 1u;
         resp->content_type = "text/html; charset=utf-8";
-        resp->body = SLOOP_WEB_HTML;
-        resp->body_len = str_len(SLOOP_WEB_HTML);
+        resp->body = (const char *)SLOOP_WEB_HTML_GZ;
+        resp->body_len = SLOOP_WEB_HTML_GZ_LEN;
         return;
     }
 
@@ -353,10 +434,17 @@ UI_SMALL static void sw_http_cb(void *ctx, const char *path, const char *query,
         return;
     }
 
+    resp->cors = 1u;
     (void)sw_qint(query, "l", &l);
     if (l < 0 || l >= DRUM_LANES) l = 0;
 
-    if (str_eq(path, "/api/state")) {
+    if (str_eq(path, "/api/syx")) {
+        resp->status = 200u;
+        resp->content_type = "application/json";
+        resp->body = api_buf;
+        resp->body_len = sw_syx(query, req_body, req_body_len, api_buf, api_max);
+        return;
+    } else if (str_eq(path, "/api/state")) {
         /* state only */
     } else if (str_eq(path, "/api/transport")) {
         if (sw_qstr(query, "op", op, sizeof(op))) {

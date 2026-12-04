@@ -48,23 +48,38 @@ static void cap_tx(void *ctx, const uint8_t *f, uint32_t len, uint32_t ack, uint
 
 static char big_html[3400];
 static void test_http(void *ctx, const char *path, const char *query,
+                      const char *req_body, uint32_t req_body_len,
                       char *api_buf, uint32_t api_max, struct wn_http_resp *resp)
 {
     (void)ctx;
     if (strcmp(path, "/") == 0) {
         resp->status = 200u;
+        resp->gzip = 1u;
         resp->content_type = "text/html";
         resp->body = big_html;
         resp->body_len = (uint32_t)strlen(big_html);
     } else if (strcmp(path, "/api/state") == 0) {
         int n = snprintf(api_buf, api_max, "{\"ok\":1,\"q\":\"%s\"}", query);
         resp->status = 200u;
+        resp->cors = 1u;
         resp->content_type = "application/json";
         resp->body = api_buf;
         resp->body_len = (uint32_t)n;
     } else if (strcmp(path, "/api/patput") == 0) {
         int n = snprintf(api_buf, api_max, "{\"qlen\":%u,\"q\":\"%s\"}", (unsigned)strlen(query), query);
         resp->status = 200u;
+        resp->cors = 1u;
+        resp->content_type = "application/json";
+        resp->body = api_buf;
+        resp->body_len = (uint32_t)n;
+    } else if (strcmp(path, "/api/syx") == 0) {
+        char tmp[640];
+        uint32_t m = req_body_len < sizeof(tmp) - 1u ? req_body_len : (uint32_t)(sizeof(tmp) - 1u);
+        if (req_body && m) memcpy(tmp, req_body, m);
+        tmp[m] = 0;
+        int n = snprintf(api_buf, api_max, "{\"len\":%u,\"b\":\"%s\"}", (unsigned)req_body_len, tmp);
+        resp->status = 200u;
+        resp->cors = 1u;
         resp->content_type = "application/json";
         resp->body = api_buf;
         resp->body_len = (uint32_t)n;
@@ -374,6 +389,7 @@ int main(void)
     assert(got_fin);
     received[rlen] = 0;
     assert(strstr(received, "HTTP/1.0 200 OK\r\n") == received);
+    assert(strstr(received, "\r\nContent-Encoding: gzip\r\n") != 0);
     char *body = strstr(received, "\r\n\r\n");
     assert(body != 0);
     body += 4;
@@ -402,6 +418,7 @@ int main(void)
     uint32_t alen = wn_r16be(cap[0].data + 34) - 40u;
     memcpy(received, cap[0].data + 72, alen);
     received[alen] = 0;
+    assert(strstr(received, "\r\nAccess-Control-Allow-Origin: *\r\n") != 0);
     assert(strstr(received, "{\"ok\":1,\"q\":\"l=2\"}") != 0);
 
     /* 7b. A full /api/patput request (8 steps = 160 hex chars + its fields) behind long browser headers: the
@@ -440,12 +457,79 @@ int main(void)
         assert(strstr(received, preq) != 0);
     }
 
+    /* 7c. CORS OPTIONS preflight + POST /api/syx with > 400 B headers before Content-Length AND split body */
+    {
+        const char *optreq = "OPTIONS /api/syx HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: null\r\n\r\n";
+        cap_reset();
+        cseq = 11000u;
+        flen = build_sta_tcp(fr, 40004u, 80u, cseq, 0u, 0x02u, 0, 0);
+        wn_rx_frame(&w, fr, flen, 850u, 850000u);
+        sseq = wn_r32be(cap[0].data + 52 + 4) + 1u;
+        cseq++;
+        cap_reset();
+        flen = build_sta_tcp(fr, 40004u, 80u, cseq, sseq, 0x18u, (const uint8_t *)optreq, (uint32_t)strlen(optreq));
+        wn_rx_frame(&w, fr, flen, 855u, 855000u);
+        assert(cap_n == 1u);
+        check_ip_tcp_frame(&cap[0]);
+        alen = wn_r16be(cap[0].data + 34) - 40u;
+        memcpy(received, cap[0].data + 72, alen);
+        received[alen] = 0;
+        assert(strstr(received, "HTTP/1.0 204 No Content\r\n") == received);
+        assert(strstr(received, "Access-Control-Allow-Origin: *\r\n") != 0);
+
+        /* Split POST /api/syx behind > 400 bytes of headers */
+        char syxbody[241];
+        for (i = 0; i < 240u; i++) syxbody[i] = "0123456789abcdef"[i & 15u];
+        syxbody[240] = 0;
+        char phdr[700];
+        snprintf(phdr, sizeof phdr,
+                 "POST /api/syx HTTP/1.1\r\nHost: 192.168.4.1\r\nConnection: keep-alive\r\n"
+                 "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
+                 "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n"
+                 "Accept: */*\r\nAccept-Language: en-US,en;q=0.9,ja;q=0.8\r\n"
+                 "Origin: http://192.168.4.1\r\nReferer: http://192.168.4.1/index.html\r\n"
+                 "Content-Type: text/plain\r\n"
+                 "Content-Length: 240\r\n\r\n");
+        assert(strlen(phdr) > 400u);
+        char seg1[800];
+        snprintf(seg1, sizeof seg1, "%s%.100s", phdr, syxbody); /* headers + first 100 body bytes */
+        const char *seg2 = syxbody + 100;                        /* remaining 140 body bytes */
+
+        cap_reset();
+        cseq = 12000u;
+        flen = build_sta_tcp(fr, 40005u, 80u, cseq, 0u, 0x02u, 0, 0);
+        wn_rx_frame(&w, fr, flen, 860u, 860000u);
+        sseq = wn_r32be(cap[0].data + 52 + 4) + 1u;
+        cseq++;
+
+        cap_reset();
+        flen = build_sta_tcp(fr, 40005u, 80u, cseq, sseq, 0x18u, (const uint8_t *)seg1, (uint32_t)strlen(seg1));
+        cseq += (uint32_t)strlen(seg1);
+        wn_rx_frame(&w, fr, flen, 865u, 865000u);
+        assert(cap_n == 1u);
+        check_ip_tcp_frame(&cap[0]);
+        assert(wn_r32be(cap[0].data + 52 + 8) == cseq); /* ACK for headers + first 100 body bytes */
+
+        cap_reset();
+        flen = build_sta_tcp(fr, 40005u, 80u, cseq, sseq, 0x18u, (const uint8_t *)seg2, (uint32_t)strlen(seg2));
+        wn_rx_frame(&w, fr, flen, 870u, 870000u);
+        assert(cap_n == 1u);
+        check_ip_tcp_frame(&cap[0]);
+        alen = wn_r16be(cap[0].data + 34) - 40u;
+        memcpy(received, cap[0].data + 72, alen);
+        received[alen] = 0;
+        snprintf(phdr, sizeof phdr, "{\"len\":240,\"b\":\"%s\"}", syxbody);
+        assert(strstr(received, "\r\nAccess-Control-Allow-Origin: *\r\n") != 0);
+        assert(strstr(received, phdr) != 0);
+    }
+
     /* 8. Stop AP: sends Deauth reason 3 and drops associated clients */
     cap_reset();
     wn_stop_all(&w);
     assert(cap_n == 1u && cap[0].data[0] == 0xC0u && cap[0].data[24] == 3u);
     assert(wn_client_count(&w) == 0u);
 
-    printf("wifi_net_test: ALL PASSED (Open AP, ARP, DHCP, DNS, TCP+RTX, HTTP 3400B streaming, API, MIDI pattern codec + 200-char query, Stop)\n");
+    printf("wifi_net_test: ALL PASSED (Open AP, ARP, DHCP, DNS, TCP+RTX, gzip HTTP, CORS/OPTIONS, chunked POST, MIDI codec, Stop)\n");
     return 0;
 }

@@ -18,25 +18,38 @@ This fork adds a standalone **open Wi-Fi access point** and an **embedded web co
 4. **Toggle Wi-Fi ON / OFF on the FM-1:**
    - Hold **`HOME`** to open the menu -> on the first tab (**`SCREEN`**), turn **Knob 4 (`WI-FI AP`)** or press **`OCT+`** to switch the hotspot between `SLOOP-FM1` (`192.168.4.1`) and `OFF`.
 
-## What You Can Control From the Browser
+## What You Can Control From the Browser (`http://192.168.4.1`)
 
-- **Transport & Master:** Play / Stop, Rec, Undo, Panic (All Notes Off), BPM slider / `-` / `+` / Tap Tempo, and Master Volume (turning the physical FM-1 `MASTER` knob immediately takes control back, or tap `KNOB`).
-- **4-Track Mixer:** Select Tracks 1–3 (Synths) or Track 4 (Drums), Mute (`M`), Solo (`S`), live level meters, Engine & Preset/Kit steppers, plus Track Level, DJ Filter (LP/HP), Reverb, Delay, and Distortion sliders.
-- **Play Deck:**
-  - **Tracks 1–3:** 2-octave multitouch keyboard with Octave `-` / `+`.
-  - **Track 4:** 4×4 drum pads for all 16 SLOOP drum sounds.
-- **Punch-In FX Deck:** 16 beat-synced Punch-In FX pads (momentary hold or Latch mode), Reverb Throw & Echo Throw, plus Master DJ Filter, Sidechain Duck, and Vinyl Dust.
-- **16-Step Sequencer & MIDI Files:** Live playhead, tap steps to toggle synth notes or per-lane drum hits, shift left/right, transpose, and clear.
-  - **Save `.mid` (Download):** Export the selected track (`SAVE TRACK .MID`, up to 64 steps with chords, ties, and GM drums on Channel 10) or all 4 tracks together (`SAVE ALL .MID`, multi-track `.mid` at the current BPM).
-  - **Load `.mid` (Upload):** Pick any `.mid` file from your phone or laptop (`LOAD .MID`) to import it into the selected track (automatically quantizes synth chords/ties or maps GM drums to SLOOP's 16 drum lanes, optionally sets the song BPM with `USE FILE TEMPO`, and supports **UNDO**).
+- **Transport & Track Bar:** Always-visible Play/Stop, Rec, Undo, Panic, BPM `-`/`+`/Tap Tempo, live CPU %, and 4-track cards (`T1`–`T3` + `DRUMS`) with Mute (`M`), Solo (`S`), and peak meters.
+- **`SOUND` (Full Parameter & Rotary Knob Studio):**
+  - Switch between all 12 synth engines, factory presets, and 32 drum kits using dropdown pickers or `<` / `>` steppers.
+  - Edit every track & global parameter with custom **SVG rotary touch knobs** (vertical drag, double-tap to reset to default) across collapsible **Engine Edit, Envelope, LFO, FX & Insert, Voice & Arp, Pattern, and Global & Master** cards — plus **16-sound `TUNE` & `DECAY`** sliders on the Drum track.
+- **`SEQ` (Piano Roll + 16×64 Drum Grid + Live/Store + `.mid`):**
+  - **Tracks 1–3 (`NOTES` Piano Roll):** SLOOP 4-box bar (`NOTE`, `PITCH`, `LEN`, `FORCE`), octave zoom/scroll (`OCT -/+`, `ZOOM 16/32/ALL`), live playhead, tap to add notes/chords, drag right edge to resize sustained ties.
+  - **Track 4 (16×64 Drum Grid):** All 16 drum lanes (`KICK`..`COWBELL`) across up to **64 steps** in one grid; tap any lane label on the left to audition it, pick hit level (`NORM`/`HARD`/`SOFT`/`GHOST`), and tap pads to program beats.
+  - **`Live` / `Store` Mode:** Edit straight onto the FM-1 in `Live`, or draft multiple edits in `Store` and push all at once with **`SEND`**.
+  - **Save `.mid` (Download):** Export the selected track (`SAVE TRACK .MID`) or all 4 tracks together (`SAVE ALL .MID`, multi-track `.mid` at the current BPM).
+  - **Load `.mid` (Upload):** Import `.mid` files from your phone or laptop (`LOAD .MID`) into the selected track (supports synth chords/ties, GM drums, optional `USE FILE TEMPO`, and **UNDO**).
+- **`MIXER`:** 4 tall vertical touch faders (`0–127`), Mute, Solo, `Edit` quick-jump, and per-track Filter / Reverb / Delay controls.
+- **`LIVE`:** All **27 Punch-In FX** pads (momentary hold or `LATCH`), **Sections `A`–`D`**, **`LOOP` / `SONG`** mode, **`FILL`** & **`FILL BAR`**, **`REV THROW`** & **`ECHO THROW`**, Master Volume (`KNOB` return), Master DJ Filter, Sidechain Duck, and Vinyl Dust.
+- **`SONG`:** Visual step cards (`A`–`D` sections, bar counts, reorder, loop toggle) — `READ` from and `SEND TO FM-1` directly.
+- **`PLAY`:** 2-octave multitouch synth keyboard (`OCT -/+`) and 4×4 drum pads.
+
+## Full Official SLOOP Web Editor Over Wi-Fi (`web/editor.html`)
+
+For power features too large to store inside the FM-1's flash (DX7 **FM6** 6-operator editor, **SYN1–4** Drum Synth, **User Samples / Chop**, **Theme Designer**, and **Full Backup / Restore**):
+
+1. Open [web/editor.html](web/editor.html) on your phone or computer while connected to the **`SLOOP-FM1`** Wi-Fi network.
+2. Click **`Wi-Fi (192.168.4.1)`** in the sidebar to connect wirelessly over the FM-1's built-in `/api/syx` SysEx-over-HTTP bridge.
 
 ## How It Works (Clean-Room Stack)
 
-- Built on the clean-room 2.4 GHz RF + `wl30`/RT3070 Wi-Fi driver from `felucca-bsp` / `fm1-base` (GPL-3.0-only / MPL-2.0) with live per-boot RF calibration (`fm1_rf_cal.h`), an open 802.11 AP, DHCP server (`192.168.4.2–5`), local DNS responder, ARP/ICMP, and a lightweight mini-TCP + HTTP/1.0 server (`firmware/src/wifi_net.c`).
+- Built on the clean-room 2.4 GHz RF + `wl30`/RT3070 Wi-Fi driver from `felucca-bsp` / `fm1-base` (GPL-3.0-only / MPL-2.0) with live per-boot RF calibration (`fm1_rf_cal.h`), an open 802.11 AP, DHCP server (`192.168.4.2–5`), local DNS responder, ARP/ICMP, a mini-TCP + HTTP/1.0 server supporting gzipped flash HTML, CORS, and chunked `POST` bodies (`firmware/src/wifi_net.c`), and a SysEx-over-HTTP bridge (`POST /api/syx` in `firmware/src/wifi_sloop.c`).
 - Runs cooperatively in SLOOP's main loop with zero RTOS tasks and zero impact on SLOOP's dual-core audio DSP or flash save layout (`0x97000+`).
-- To fit comfortably inside the standard `0x8DFBC` app slot while preserving all 12 engines, 32 drum kits, 8 sample sets, and the splash screen, `FELUCCA_WIFI=1` builds store the built-in ADPCM samples at `17.64 kHz` (cymbals at `24 kHz`); set `FELUCCA_WIFI=0` to build stock SLOOP without Wi-Fi.
+- The embedded studio (`firmware/src/wifi_web.html`) is gzip-compressed at build time (`tools/gen_wifi_web.py` -> ~21 KB in XIP Flash) so everything fits inside the standard `0x8DFBC` app slot **with SLOOP's full graphical boot splash intact**, all 12 engines, 32 drum kits, and 8 sample sets; set `FELUCCA_WIFI=0` to build stock SLOOP without Wi-Fi.
 
 ## Credits
 
 - **SLOOP** by [isod89](https://github.com/isod89/sloop-fm1), based on **FELUCCA** by Leo Kuroshita (`@kurogedelic`, Hügelton Instruments).
+- UI layout and workflow inspired by [sloop-fm1-go](https://github.com/jahlib/sloop-fm1-go).
 - Clean-room FM-1 Wi-Fi MAC & 2.4 GHz RF bring-up from [fm1-base](https://github.com/charlesvestal/fm1-base) / Optimist (Henri David, Charles Vestal).

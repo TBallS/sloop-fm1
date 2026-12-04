@@ -17,7 +17,7 @@
 #define WN_TCP_REQ_MAX  320u   /* the request line + as many header bytes as fit (the rest is skipped) */
 #define WN_TCP_API_MAX  1280u
 #define WN_QUERY_MAX    256u   /* a query string (/api/patput carries 8 steps: 160 hex chars + its fields) */
-#define WN_TCP_HDR_MAX  192u
+#define WN_TCP_HDR_MAX  256u
 #define WN_FRAME_MAX    1560u
 #define WN_BEACON_MS    102u
 #define WN_STRAY_MS     1000u
@@ -30,9 +30,11 @@ enum { WN_TCP_CLOSED = 0, WN_TCP_SYN_RCVD, WN_TCP_ESTAB, WN_TCP_FIN_WAIT };
 
 struct wn_http_resp {
     uint16_t status;             /* 200, 302, 404 */
+    uint8_t gzip;                /* 1 = Content-Encoding: gzip */
+    uint8_t cors;                /* 1 = Access-Control-Allow-Origin: * */
     const char *content_type;    /* e.g. "text/html; charset=utf-8" or "application/json" */
     const char *location;        /* for 302 redirects (else 0) */
-    const char *body;            /* pointer to static flash HTML or conn->api_buf */
+    const char *body;            /* pointer to static flash data or conn->api_buf */
     uint32_t body_len;
 };
 
@@ -61,6 +63,13 @@ struct wn_tcp {
     uint8_t rtx_cnt;
     uint8_t req_done;
     uint8_t fin_sent;
+    uint8_t hdr_done;
+    uint8_t is_post;
+    uint8_t cl_pos;
+    uint8_t cl_state;
+    uint8_t cl_over;
+    uint16_t post_len;
+    uint16_t post_got;
     uint8_t peer_mac[6];
     uint16_t peer_port;
     uint32_t peer_ip;
@@ -99,9 +108,10 @@ struct wn_net {
     struct wn_tcp tcp[WN_TCP_CONNS];
     /* Frame scratch built before calling tx_fn */
     uint8_t tx_buf[WN_FRAME_MAX];
-    /* Callbacks */
+    /* Callbacks (NOTE: for POST requests, req_body aliases api_buf, so http_fn must consume req_body BEFORE writing api_buf) */
     void (*tx_fn)(void *ctx, const uint8_t *frame, uint32_t len, uint32_t ack, uint32_t fast);
-    void (*http_fn)(void *ctx, const char *path, const char *query, char *api_buf, uint32_t api_max, struct wn_http_resp *resp);
+    void (*http_fn)(void *ctx, const char *path, const char *query, const char *req_body, uint32_t req_body_len,
+                    char *api_buf, uint32_t api_max, struct wn_http_resp *resp);
     void *ctx;
     /* Counters */
     uint32_t n_beacon, n_rx, n_tx, n_dhcp, n_dns, n_http;
@@ -711,6 +721,41 @@ static void wn_http_dispatch(struct wn_net *w, struct wn_tcp *c, uint32_t now_ms
     struct wn_http_resp r;
     char *p, *end;
 
+    p = c->resp_hdr;
+    end = c->resp_hdr + WN_TCP_HDR_MAX - 1u;
+
+    if (c->req_len >= 8u && memcmp(c->req_buf, "OPTIONS ", 8) == 0) {
+        p = wn_put_str(p, end,
+                       "HTTP/1.0 204 No Content\r\n"
+                       "Access-Control-Allow-Origin: *\r\n"
+                       "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                       "Access-Control-Allow-Headers: Content-Type\r\n"
+                       "Content-Length: 0\r\nConnection: close\r\n\r\n");
+        w->n_http++;
+        c->resp_hdr_len = (uint32_t)(p - c->resp_hdr);
+        c->resp_body = 0;
+        c->resp_body_len = 0;
+        c->resp_seq0 = c->snd_nxt;
+        c->req_done = 1;
+        wn_tcp_pump(w, c, now_ms);
+        return;
+    }
+
+    if (c->cl_over) {
+        p = wn_put_str(p, end,
+                       "HTTP/1.0 413 Payload Too Large\r\n"
+                       "Access-Control-Allow-Origin: *\r\n"
+                       "Content-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\n");
+        w->n_http++;
+        c->resp_hdr_len = (uint32_t)(p - c->resp_hdr);
+        c->resp_body = "Too Large";
+        c->resp_body_len = 9u;
+        c->resp_seq0 = c->snd_nxt;
+        c->req_done = 1;
+        wn_tcp_pump(w, c, now_ms);
+        return;
+    }
+
     /* Parse "METHOD /path?query HTTP/1.x" */
     while (i < c->req_len && c->req_buf[i] != ' ' && c->req_buf[i] != '\r' && c->req_buf[i] != '\n')
         i++;
@@ -743,11 +788,10 @@ static void wn_http_dispatch(struct wn_net *w, struct wn_tcp *c, uint32_t now_ms
     r.body = "Not Found";
     r.body_len = 9u;
     if (w->http_fn)
-        w->http_fn(w->ctx, path, query, c->api_buf, WN_TCP_API_MAX, &r);
+        w->http_fn(w->ctx, path, query, c->post_got ? c->api_buf : 0, c->post_got,
+                   c->api_buf, WN_TCP_API_MAX, &r);
     w->n_http++;
 
-    p = c->resp_hdr;
-    end = c->resp_hdr + WN_TCP_HDR_MAX - 1u;
     if (r.status == 302u) {
         p = wn_put_str(p, end, "HTTP/1.0 302 Found\r\nLocation: ");
         p = wn_put_str(p, end, r.location ? r.location : "http://192.168.4.1/");
@@ -760,6 +804,10 @@ static void wn_http_dispatch(struct wn_net *w, struct wn_tcp *c, uint32_t now_ms
         p = wn_put_str(p, end, r.content_type ? r.content_type : "text/plain");
         p = wn_put_str(p, end, "\r\nContent-Length: ");
         p = wn_put_u32(p, end, r.body_len);
+        if (r.gzip)
+            p = wn_put_str(p, end, "\r\nContent-Encoding: gzip");
+        if (r.cors)
+            p = wn_put_str(p, end, "\r\nAccess-Control-Allow-Origin: *");
         p = wn_put_str(p, end, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
     }
     c->resp_hdr_len = (uint32_t)(p - c->resp_hdr);
@@ -919,18 +967,67 @@ static void wn_rx_tcp(struct wn_net *w, const uint8_t *src_mac, uint32_t src_ip,
             uint32_t k;
             c->rcv_nxt += plen;
             if (!c->req_done) {
-                for (k = 0; k < plen; k++) {
-                    if (c->req_len + 1u < WN_TCP_REQ_MAX)
-                        c->req_buf[c->req_len++] = (char)p[k];
-                    c->crlf = (c->crlf << 8) | p[k];
-                    if (c->crlf == 0x0D0A0D0Au) {
-                        c->req_buf[c->req_len] = 0;
-                        wn_http_dispatch(w, c, now_ms);
-                        break;
+                static const char CL_HDR[] = "content-length:";
+                for (k = 0; k < plen && !c->req_done; k++) {
+                    uint8_t ch = p[k];
+                    if (!c->hdr_done) {
+                        if (c->req_len + 1u < WN_TCP_REQ_MAX)
+                            c->req_buf[c->req_len++] = (char)ch;
+                        if (c->cl_state == 0u) {
+                            char lc = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 32) : (char)ch;
+                            if (ch == '\r' || ch == '\n') {
+                                if (ch == '\n') c->cl_pos = 0u;
+                            } else if (lc == CL_HDR[c->cl_pos]) {
+                                c->cl_pos++;
+                                if (c->cl_pos == 15u) {
+                                    c->cl_state = 1u;
+                                    c->post_len = 0u;
+                                    c->cl_over = 0u;
+                                }
+                            } else {
+                                c->cl_state = 2u;
+                            }
+                        } else if (c->cl_state == 1u) {
+                            if (ch == '\n') {
+                                c->cl_state = 0u;
+                                c->cl_pos = 0u;
+                            } else if (ch >= '0' && ch <= '9') {
+                                uint32_t nv = (uint32_t)c->post_len * 10u + (uint32_t)(ch - '0');
+                                if (nv >= WN_TCP_API_MAX) {
+                                    c->cl_over = 1u;
+                                    c->post_len = (uint16_t)(WN_TCP_API_MAX - 1u);
+                                } else {
+                                    c->post_len = (uint16_t)nv;
+                                }
+                            } else if (ch != ' ' && ch != '\t' && ch != '\r') {
+                                c->cl_state = 2u;
+                            }
+                        } else if (ch == '\n') {
+                            c->cl_state = 0u;
+                            c->cl_pos = 0u;
+                        }
+                        c->crlf = (c->crlf << 8) | ch;
+                        if (c->crlf == 0x0D0A0D0Au) {
+                            c->hdr_done = 1u;
+                            c->req_buf[c->req_len] = 0;
+                            c->is_post = (c->req_len >= 5u && memcmp(c->req_buf, "POST ", 5) == 0) ? 1u : 0u;
+                            if (!c->is_post || c->post_len == 0u || c->cl_over) {
+                                wn_http_dispatch(w, c, now_ms);
+                                break;
+                            }
+                        }
+                    } else {
+                        if (c->post_got < c->post_len && c->post_got + 1u < WN_TCP_API_MAX)
+                            c->api_buf[c->post_got++] = (char)ch;
+                        if (c->post_got >= c->post_len) {
+                            c->api_buf[c->post_got] = 0;
+                            wn_http_dispatch(w, c, now_ms);
+                            break;
+                        }
                     }
                 }
                 if (!c->req_done) {
-                    /* Need more header bytes: ACK what we got */
+                    /* Need more header or body bytes: ACK what we got */
                     wn_tcp_send_seg(w, c->peer_mac, c->peer_ip, c->peer_port,
                                     c->snd_nxt, c->rcv_nxt, 0x10u, 0, 0, 0, 0);
                 }
@@ -1056,7 +1153,7 @@ static void wn_rx_ipv4(struct wn_net *w, const uint8_t *src_mac, const uint8_t *
 
 static void wn_init(struct wn_net *w, const uint8_t mac[6], const char *ssid, uint8_t ch, uint32_t ip,
                     void (*tx_fn)(void *, const uint8_t *, uint32_t, uint32_t, uint32_t),
-                    void (*http_fn)(void *, const char *, const char *, char *, uint32_t, struct wn_http_resp *),
+                    void (*http_fn)(void *, const char *, const char *, const char *, uint32_t, char *, uint32_t, struct wn_http_resp *),
                     void *ctx)
 {
     uint32_t sl = 0;
