@@ -183,6 +183,8 @@ static uint32_t fm1_ble_pll_tbl[81 * 3] __attribute__((aligned(4)));
 static void fm1_ble_rf_init(const uint8_t *x106, const uint8_t *x107, const uint8_t *x108, const uint8_t *x187)
 {
     uint32_t i;
+    FM1_CLK_CON1_BT &= ~(3u << 14);                        /* WL clock enabled before Wi-Fi RF init (cold boot) */
+    fm1_delay_us(FM1_BLE_STEP_DELAY_US);
     fm1_ble_rf_run(x106, x107, x108, x187);                /* HW §16.1 groups 2-13 */
     fm1_ble_rf_section(FM1_RF_SECT_BT);                    /* HW §16.1 group 14 */
     /* HW §5.1 step 3: BT domain power / reset, then the BT / RF enable */

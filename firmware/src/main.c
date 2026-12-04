@@ -203,6 +203,14 @@ UI_SMALL static void fm1_main(void)
 {
     int32_t knob = 512 * 16;
     uint32_t healthy_since;
+#if FELUCCA_WIFI
+    fm1_wdt_feed();
+    fm1_power_stock();                              /* DC-DC 1.3 V, VDDIOM 3.2 V, WLDO12_AUTO 0xC0 */
+#if FELUCCA_FLASH
+    fm1_clock_stock();                              /* stock 360 MHz PLL1, whichever bootloader started us */
+#endif
+    fm1_wdt_feed();
+#endif
     persist_boot();
 #if FELUCCA_OTA
     if (flash_ok)
@@ -231,9 +239,6 @@ UI_SMALL static void fm1_main(void)
     cpu1_boot();                                        /* the second core: at power-on, before the audio and the
                                                          * timers (X0X: started later it never reaches its entry);
                                                          * if it does not answer, SLOOP runs on one core (cpu1.c) */
-#if FELUCCA_WIFI
-    sloop_wifi_init();                                  /* 2.4 GHz RF cal + Open Wi-Fi AP before audio starts */
-#endif
     audio_init();
 #if FELUCCA_CDC
     usb_cdc_on = usb_serial;                            /* menu USB SERIAL (persist_boot read it): before USB starts */
@@ -257,12 +262,18 @@ UI_SMALL static void fm1_main(void)
     lcd_fill(0, 0, 240, 240, C_BLACK);
 
     healthy_since = fm1_ms;
+#if FELUCCA_WIFI
+    sloop_wifi_boot(healthy_since);                 /* deferred ~1.5 s bring-up with bootguard safety net */
+#endif
     for (;;) {
         uint32_t m = fm1_ms;
         fm1_wdt_feed();
         usb_retry(fm1_ms);
         if ((uint32_t)(m - healthy_since) >= 30000u && bootguard.pending) {
             bootguard_clear(&bootguard);     /* 30 s of this boot, even if TIMER4 survived reset */
+#if FELUCCA_WIFI
+            sloop_wifi_boot_healthy();
+#endif
         }
         {
             int32_t b = fm1_adc_read(FM1_ADC_BATT);     /* battery: slow IIR */

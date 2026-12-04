@@ -5,6 +5,7 @@
 
 #define FM1_BLE_RF_ONLY 1
 #define FM1_RF_WIFI_IQ  0
+#define FM1_RF_WDT_FEED() fm1_wdt_feed()
 #include "fm1_ble.h"
 #include "fm1_wifi.h"
 #include "fm1_wifi_wlc.h"
@@ -12,12 +13,16 @@
 #include "wifi_web_gz.h"
 #include "wifi_pat.h"
 
-#define SLOOP_WIFI_SSID    "SLOOP-FM1"
-#define SLOOP_WIFI_CH      6u
-#define SLOOP_WIFI_IP      0xC0A80401u /* 192.168.4.1 */
-#define SLOOP_WIFI_PLAIN   8u          /* unkeyed WCID for Open AP frames */
-#define SLOOP_WIFI_RX_MAX  1560u
-#define SLOOP_WIFI_TX_MAX  1560u
+#define SLOOP_WIFI_SSID          "SLOOP-FM1"
+#define SLOOP_WIFI_CH            6u
+#define SLOOP_WIFI_IP            0xC0A80401u /* 192.168.4.1 */
+#define SLOOP_WIFI_PLAIN         8u          /* unkeyed WCID for Open AP frames */
+#define SLOOP_WIFI_RX_MAX        1560u
+#define SLOOP_WIFI_TX_MAX        1560u
+#include "wifi_boot.h"
+
+/* Survives warm/WDT resets in .noinit.wifi so a radio init hang/crash suppresses auto-start instead of triggering USB RESCUE */
+volatile sw_boot_guard_t sw_boot_guard __attribute__((section(".noinit.wifi")));
 
 /* DMA buffers MUST live in RAM below FM1_WIFI_DMA_TOP (0x01C20000).
  * SLOOP's .bss sits in RAM (0x01C08000..0x01C20000); tools/build.py verifies their addresses. */
@@ -26,6 +31,8 @@ static uint32_t wifi_rxb[(SLOOP_WIFI_RX_MAX + 8u) / 4u + 1u];
 static struct wn_net sloop_wn;
 static uint8_t sloop_wifi_radio_up;
 static uint8_t sloop_wifi_enabled = 1u;
+static uint8_t sloop_wifi_boot_pending;
+static uint32_t sloop_wifi_boot_ms;
 /* a MIDI file being loaded from the page: its steps gather here (/api/patput, a few at a time) and become the track's
  * pattern only with the last request, at once: a dropped upload leaves the pattern as it was */
 _Static_assert(sizeof(step_t) == WP_STEP_B, "the page moves 10-byte steps");
@@ -679,7 +686,11 @@ UI_SMALL static void sloop_wifi_init(void)
 {
     uint8_t mac[6];
     uint32_t i;
+    if (sloop_wifi_radio_up)
+        return;
     fm1_wdt_feed();
+    sw_boot_init_enter(&sw_boot_guard);
+    RING_PUBLISH();
     fm1_rf_cal_on = 1u;
     fm1_ble_rf_init(SW_X106, SW_X107, SW_X108, SW_X187);
     fm1_wdt_feed();
@@ -696,27 +707,52 @@ UI_SMALL static void sloop_wifi_init(void)
     sw_t_ref = fm1_ticks();
     wn_init(&sloop_wn, mac, SLOOP_WIFI_SSID, SLOOP_WIFI_CH, SLOOP_WIFI_IP, sw_tx_cb, sw_http_cb, 0);
     sloop_wifi_radio_up = 1u;
+    sw_boot_init_ok(&sw_boot_guard);
+    RING_PUBLISH();
     fm1_wdt_feed();
+}
+
+UI_SMALL static void sloop_wifi_boot(uint32_t now_ms)
+{
+    uint8_t en = 0u, pend = 0u;
+    fm1_ble_crumb_boot();
+    if (sw_boot_begin(&sw_boot_guard, &bootguard, &en, &pend))
+        sloop_wifi_boot_ms = now_ms;
+    sloop_wifi_boot_pending = pend;
+    sloop_wifi_enabled = en;
+}
+
+UI_SMALL static void sloop_wifi_boot_healthy(void)
+{
+    sw_boot_healthy(&sw_boot_guard);
 }
 
 UI_SMALL static void sloop_wifi_stop(void)
 {
+    sloop_wifi_boot_pending = 0u;
     if (sloop_wifi_radio_up && sloop_wifi_enabled)
         wn_stop_all(&sloop_wn);
     sloop_wifi_enabled = 0u;
 }
 
 UI_SMALL static int sloop_wifi_on(void) { return sloop_wifi_radio_up && sloop_wifi_enabled; }
+UI_SMALL static int sloop_wifi_starting(void) { return sloop_wifi_boot_pending && !sloop_wifi_radio_up; }
 UI_SMALL static uint32_t sloop_wifi_clients(void) { return sloop_wifi_on() ? wn_client_count(&sloop_wn) : 0u; }
 
 UI_SMALL static void sloop_wifi_set(int on)
 {
-    if (!sloop_wifi_radio_up)
-        return;
-    if (!on && sloop_wifi_enabled) {
-        wn_stop_all(&sloop_wn);
+    if (!on) {
+        sloop_wifi_boot_pending = 0u;
+        if (sloop_wifi_radio_up && sloop_wifi_enabled)
+            wn_stop_all(&sloop_wn);
         sloop_wifi_enabled = 0u;
-    } else if (on && !sloop_wifi_enabled) {
+        return;
+    }
+    sloop_wifi_boot_pending = 0u;
+    sw_boot_clear_bad(&sw_boot_guard);
+    if (!sloop_wifi_radio_up)
+        sloop_wifi_init();
+    if (sloop_wifi_radio_up) {
         sloop_wifi_enabled = 1u;
         sloop_wn.t_beacon = fm1_ms - WN_BEACON_MS;
     }
@@ -726,6 +762,14 @@ static void sloop_wifi_poll(void)
 {
     uint32_t i, now_ms;
     uint64_t now_us;
+    if (sloop_wifi_boot_pending && !sloop_wifi_radio_up) {
+        if ((uint32_t)(fm1_ms - sloop_wifi_boot_ms) >= SLOOP_WIFI_BOOT_DELAY_MS) {
+            sloop_wifi_boot_pending = 0u;
+            sloop_wifi_init();
+            ui.force = 1;
+        }
+        return;
+    }
     if (!sloop_wifi_radio_up || !sloop_wifi_enabled)
         return;
     now_ms = fm1_ms;

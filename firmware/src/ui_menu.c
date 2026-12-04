@@ -70,6 +70,10 @@ UI_SMALL static const char *mi_value(uint32_t i, uint16_t *c)
     case MI_ACCEL: return knob_accel_off ? "OFF" : "ON";   /* (2.7) the knobs speed up with a fast turn */
 #if FELUCCA_WIFI
     case MI_WIFI:
+        if (sloop_wifi_starting()) {
+            *c = C_AMB;
+            return "STARTING";
+        }
         if (!sloop_wifi_on()) {
             *c = C_DIM;
             return "OFF";
@@ -129,7 +133,7 @@ UI_SMALL static void draw_menu(void)
                    lights_notes * 32452843u + usb_full * 49979687u + usb_serial * 86028121u + usb_rate * 15486719u + theme_shown() * 32452867u + theme.crc + cpu1_off * 122949829u +
                    knob_accel_off * 179424673u + drum_preview * 236887691u + step_adv_off * 373587883u + flt_reso * 512927357u
 #if FELUCCA_WIFI
-                   + (uint32_t)sloop_wifi_on() * 67867967u + sloop_wifi_clients() * 86028157u
+                   + (uint32_t)sloop_wifi_on() * 67867967u + (uint32_t)sloop_wifi_starting() * 982451653u + sloop_wifi_clients() * 86028157u
 #endif
                    ;
     if (!ui.force && sig == ui.menu_sig)

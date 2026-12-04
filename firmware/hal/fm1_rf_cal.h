@@ -312,6 +312,7 @@ static int fm1_rf_cal_scan(struct fm1_rf_cal *c)
     c->top = (uint8_t)top;
     c->limit[47] = (uint8_t)top;
     for (i = 0; i < 47u; i++) {
+        FM1_RF_WDT_FEED();
         fm1_rfc_cap((top - i) & 0xFFu);
         f = cur_lo = lo;
         for (;;) {
@@ -775,18 +776,21 @@ static int fm1_rf_cal_trim(struct fm1_rf_cal *c, uint8_t x187[68])
 
     t = fm1_ticks();
     r = fm1_rfc_rx_tune(c);
+    FM1_RF_WDT_FEED();
     c->us_filter = fm1_rfc_us_since(t);
     if (r && !c->err)
         c->err = r;
     fm1_rfc_en_set(2);
     fm1_rfc_cal_att(1);
     r = fm1_rfc_txiq_tune(c);
+    FM1_RF_WDT_FEED();
     if (r && !c->err)
         c->err = r;
     fm1_rfc_hp_close();
     fm1_rfc_en_set(0);
     FM1_RF_REG(0x11904u) &= ~(1u << 15);
     r = fm1_rfc_rxdc_tune(c);
+    FM1_RF_WDT_FEED();
     if (r && !c->err)
         c->err = r;
     fm1_rfc_hp_open();

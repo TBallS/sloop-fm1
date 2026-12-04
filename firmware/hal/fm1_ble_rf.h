@@ -60,6 +60,10 @@
 #define FM1_WL_CAL_START  (*(volatile uint32_t *)0x11968u)   /* bit 28: start a comparator measurement */
 #define FM1_WL_CAL_STROBE (*(volatile uint32_t *)0x11978u)   /* strobe 1 x 8 then 0; read: bit 17 low, bit 18 high */
 
+#ifndef FM1_RF_WDT_FEED
+#define FM1_RF_WDT_FEED() ((void)0)
+#endif
+
 /* values the sheet does not settle, named so nobody mistakes them for measurements */
 #define FM1_BBP_POLLS 1000u               /* the BBP start bit polled to 0 (stock reads it once; the bound is ours) */
 #define FM1_RFSPI_POLLS 1000u             /* HW §5.2 busy [22:20]; the bound is ours */
@@ -250,7 +254,9 @@ static void fm1_rfc_before_187(void)                        /* the first 187 fie
 {
     if (fm1_rf_cal_on && !fm1_rfc_trimmed) {
         fm1_rfc_trimmed = 1;
+        FM1_RF_WDT_FEED();
         fm1_rfc_trim_rc = fm1_rf_cal_trim(&fm1_rfc, fm1_rfc_x187);
+        FM1_RF_WDT_FEED();
     }
 }
 static uint32_t fm1_rfc_lut(uint32_t entry, uint32_t cmd, uint32_t w)   /* an RF-die word, patched */
@@ -495,11 +501,13 @@ static void fm1_ble_rf_exec(uint32_t pc, uint32_t end, const uint8_t *const rec[
             fm1_ble_rf_stat.delay_us += n;
             pc += 3;
         } else if (op == 0x8Du) {
+            FM1_RF_WDT_FEED();
             if (fm1_rf_cal_on) {                            /* the stock scan (fm1_rf_cal.h) */
                 fm1_rfc_scan_rc = fm1_rf_cal_scan(&fm1_rfc);
                 fm1_rfc_scanned = 1;
             } else
                 fm1_ble_vco_scan(fm1_rf_u32(p + pc + 1));
+            FM1_RF_WDT_FEED();
             pc += 5;
         } else if (op == 0x8Eu) {
             a = p[pc + 1] | p[pc + 2] << 8;
@@ -519,6 +527,7 @@ static void fm1_ble_rf_exec(uint32_t pc, uint32_t end, const uint8_t *const rec[
             nt = rmw = 0;
         } else if (op == 0x90u) {                           /* a section marker (§16.1 group) */
             fm1_ble_rf_section(p[pc + 1]);
+            FM1_RF_WDT_FEED();
             pc += 2;
             if (p[pc - 1] < 32u && (FM1_RF_BURST_GROUPS >> p[pc - 1] & 1u))
                 pc = fm1_ble_rf_burst(pc, end, rec);        /* (unchanged: run op by op below) */

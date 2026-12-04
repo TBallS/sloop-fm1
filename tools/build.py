@@ -265,6 +265,14 @@ def check(img, syms, dis, rt):
         errors.append("RAM region overflow")
     if 0x54000 - pool < 8192:                     # keep >= 8 KiB of the pool spare
         errors.append(f"pool headroom {0x54000 - pool} B < 8192 B")
+    for rfn in ("fm1_rf_burst_run", "fm1_clock_set_stock_ram"):
+        addr = sym(rfn)
+        if addr:
+            rs, re_ = sym("_rt_start"), sym("_rt_end")
+            if rs and re_ and rs <= addr < re_:
+                notes.append(f".ram_text {rfn}: {addr:#x} in [{rs:#x}, {re_:#x})")
+            else:
+                errors.append(f"{rfn} ({addr:#x}) is outside .ram_text [{rs:#x}, {re_:#x})")
     for wbuf in ("wifi_txb", "wifi_rxb"):
         mm = re.search(r"^([0-9a-f]+)\s+.*\s([0-9a-f]+)\s+" + wbuf + r"$", syms, re.M)
         if mm:

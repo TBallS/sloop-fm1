@@ -72,6 +72,7 @@
 #endif
 #if FELUCCA_WIFI
 UI_SMALL static int sloop_wifi_on(void);
+UI_SMALL static int sloop_wifi_starting(void);
 UI_SMALL static uint32_t sloop_wifi_clients(void);
 UI_SMALL static void sloop_wifi_set(int on);
 #endif
@@ -85,6 +86,7 @@ UI_SMALL static void sloop_wifi_set(int on);
 #endif
 #if FELUCCA_FLASH
 #include "fm1_flash.h"
+#include "fm1_clock.h"
 static uint8_t flash_ok;                 /* JEDEC id matched at boot (persist_boot) */
 static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off windows: audio keeps up */
 {

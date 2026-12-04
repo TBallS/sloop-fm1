@@ -49,6 +49,10 @@ jobs:
         run: |
           gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tests/wifi_net_test.c -o /tmp/wifi_net_test
           /tmp/wifi_net_test
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tests/wifi_boot_test.c -o /tmp/wifi_boot_test
+          /tmp/wifi_boot_test
+          cc -O1 -Wall -Wno-unused-function tests/recovery_test.c -o /tmp/recovery_test
+          /tmp/recovery_test
           cc -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o /tmp/ui_pages_test tests/ui_pages_test.c -lm
           mkdir -p /tmp/ui_out && /tmp/ui_pages_test /tmp/ui_out
           cc -O2 -w -Ibuild/gen -Ifirmware/src -Ifirmware/hal -o /tmp/sample_pitch_test tests/sample_pitch_test.c -lm
